@@ -62,8 +62,8 @@ const nextConfig: NextConfig = {
               "font-src 'self' https://fonts.gstatic.com",
               // Imágenes: propias, datos base64, e íconos del botón de PayPal
               "img-src 'self' data: https://*.paypalobjects.com",
-              // Conexiones de red: propias, InsForge, Resend
-              "connect-src 'self' https://*.insforge.app https://api.resend.com",
+              // Conexiones de red: propias, Supabase, Resend
+              "connect-src 'self' https://*.supabase.co https://api.resend.com",
               // Frames: solo el propio dominio (visor de hoja de vida en el admin)
               "frame-src 'self'",
               // Objetos embebidos: ninguno

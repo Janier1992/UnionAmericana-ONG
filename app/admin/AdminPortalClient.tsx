@@ -98,17 +98,15 @@ export default function AdminPortal() {
     }
 
     // Si el usuario llegó desde el enlace del correo de recuperación de contraseña
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('insforge_type') === 'reset_password') {
-      const status = params.get('insforge_status');
-      const token = params.get('token') || params.get('insforge_token');
-      if (status === 'ready' && token) {
-        setResetToken(token);
-        setAuthView('reset');
-      } else {
-        setErrorMsg('El enlace de recuperación es inválido o venció. Solicita uno nuevo.');
-        setAuthView('forgot');
-      }
+    // (Supabase redirige a /admin#access_token=…&type=recovery)
+    const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    if (hash.get('type') === 'recovery' && hash.get('access_token')) {
+      setResetToken(hash.get('access_token') || '');
+      setAuthView('reset');
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (hash.get('error')) {
+      setErrorMsg('El enlace de recuperación es inválido o venció. Solicita uno nuevo.');
+      setAuthView('forgot');
       window.history.replaceState({}, '', window.location.pathname);
     }
   }, []);
@@ -132,7 +130,7 @@ export default function AdminPortal() {
   const [viewingDoc, setViewingDoc] = useState<DocumentoLegal | null>(null);
   const [viewingCV, setViewingCV] = useState<{ id: string; nombre: string } | null>(null);
 
-  // Auth Handler against Insforge
+  // Auth Handler (Supabase Auth)
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoggingIn(true);
@@ -219,7 +217,7 @@ export default function AdminPortal() {
     window.location.href = '/';
   };
 
-  // Load records from Insforge (passing authorization token to query RLS tables)
+  // Load records from Supabase (passing authorization token to query RLS tables)
   const loadData = async (tokenStr?: string) => {
     setIsLoading(true);
     const activeToken = tokenStr || authToken;
@@ -230,14 +228,14 @@ export default function AdminPortal() {
       const logs = await getEmailLogs();
       const dbDocumentos = await listarDocumentosLegalesAdmin(activeToken);
 
-      // Only display real database records from Insforge
+      // Only display real database records
       setVoluntarios(dbVoluntarios);
       setDonaciones(dbDonaciones);
       setContactos(dbContactos);
       setEmailLogs(logs);
       setDocumentosLegales(dbDocumentos);
     } catch (e) {
-      console.error("Error loading Insforge records:", e);
+      console.error("Error loading records:", e);
       setVoluntarios([]);
       setDonaciones([]);
       setContactos([]);
@@ -257,7 +255,7 @@ export default function AdminPortal() {
         await loadData(authToken);
       } else {
         if (res.error?.includes('column') || res.error?.includes('estado')) {
-          alert(`Error al actualizar estado: La base de datos de Insforge no cuenta con las columnas nuevas de control. Para solucionarlo, ejecuta el script de base de datos 'public/insforge_schema.sql' en el editor SQL de tu panel en Insforge.`);
+          alert(`Error al actualizar estado: La base de datos no cuenta con las columnas nuevas de control. Para solucionarlo, ejecuta el script 'supabase/01_esquema.sql' en el editor SQL de Supabase.`);
         } else if (res.error?.includes('AUTH_UNAUTHORIZED') || res.error?.includes('token') || res.error?.includes('401')) {
           alert(`Tu sesión administrativa ha expirado por motivos de seguridad.\n\nPor favor, haz clic en el botón 'Cerrar Sesión' (abajo a la izquierda) e ingresa nuevamente para renovar tu acceso.`);
         } else {
@@ -430,7 +428,7 @@ export default function AdminPortal() {
             {authView === 'login' ? 'Portal Administrativo' : authView === 'reset' ? 'Nueva contraseña' : 'Recuperar contraseña'}
           </h2>
           <p className="overline" style={{ color: 'var(--color-cyan)', fontSize: '0.8rem', letterSpacing: '2px', marginBottom: '2rem' }}>
-            CRM La Unión Americana (Insforge Auth)
+            CRM La Unión Americana
           </p>
 
           {authView === 'login' && (
@@ -508,21 +506,21 @@ export default function AdminPortal() {
                 <>
                   <p role="status" style={{ margin: 0, textAlign: 'left', fontSize: '0.9rem', color: 'rgba(255,255,255,0.8)' }}>
                     Si <strong>{email}</strong> está registrado, te enviamos un correo. Revisa también la carpeta de spam.
-                    Escribe aquí el código de 6 dígitos y elige tu nueva contraseña. Si en lugar de un código recibiste un
+                    Si recibiste un código numérico, escríbelo aquí y elige tu nueva contraseña. Si en lugar de un código recibiste un
                     enlace, ábrelo para definir tu nueva contraseña.
                   </p>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', textAlign: 'left' }}>
-                    <label htmlFor="reset-code" style={{ fontSize: '0.9rem', color: 'rgba(255,255,255,0.7)' }}>Código de 6 dígitos *</label>
+                    <label htmlFor="reset-code" style={{ fontSize: '0.9rem', color: 'rgba(255,255,255,0.7)' }}>Código del correo *</label>
                     <input
                       type="text"
                       id="reset-code"
                       inputMode="numeric"
                       autoComplete="one-time-code"
-                      maxLength={6}
-                      pattern="[0-9]{6}"
+                      maxLength={10}
+                      pattern="[0-9]{6,10}"
                       value={resetCode}
                       onChange={(e) => setResetCode(e.target.value.replace(/\D/g, ''))}
-                      placeholder="123456"
+                      placeholder="000000"
                       required
                       style={{ ...authInputStyle, letterSpacing: '0.4em', textAlign: 'center', fontSize: '1.2rem' }}
                     />
@@ -1326,7 +1324,7 @@ export default function AdminPortal() {
                   </div>
                   <div>
                     <span style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.4)' }}>Servidor:</span>
-                    <p style={{ margin: '0.2rem 0 0 0', fontSize: '0.9rem', color: '#fff', fontWeight: 600 }}>Insforge Mail Relay</p>
+                    <p style={{ margin: '0.2rem 0 0 0', fontSize: '0.9rem', color: '#fff', fontWeight: 600 }}>Resend (correo transaccional)</p>
                   </div>
                   <div>
                     <span style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.4)' }}>Seguridad:</span>
