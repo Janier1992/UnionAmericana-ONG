@@ -33,7 +33,7 @@ export default function PrivacidadPage() {
 
           <h2 style={{ color: 'var(--color-background)', marginTop: '2.5rem', marginBottom: '1rem', fontSize: '1.5rem' }}>3. Uso de la Información</h2>
           <p style={{ marginBottom: '1.5rem' }}>
-            La información recogida es procesada mediante nuestra arquitectura tecnológica (ej. Insforge u otras plataformas validadas) y se almacena bajo estándares internacionales de seguridad (ISO/IEC 27001). No compartiremos, alquilaremos ni venderemos su información a terceros. La compartición de datos con actores gubernamentales u ONGs aliadas sólo se realizará bajo explícito consentimiento.
+            La información recogida es procesada mediante nuestra arquitectura tecnológica (ej. Supabase u otras plataformas validadas) y se almacena bajo estándares internacionales de seguridad (ISO/IEC 27001). No compartiremos, alquilaremos ni venderemos su información a terceros. La compartición de datos con actores gubernamentales u ONGs aliadas sólo se realizará bajo explícito consentimiento.
           </p>
           
           <h2 style={{ color: 'var(--color-background)', marginTop: '2.5rem', marginBottom: '1rem', fontSize: '1.5rem' }}>4. Derechos de los Usuarios</h2>

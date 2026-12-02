@@ -1,6 +1,7 @@
 'use server';
 
 import { sendAutomatedEmail, sendVolunteerStatusEmail } from './email';
+import { getSupabaseConfig, sbHeaders, restUrl, storageObjectUrl, isAdminTable, UUID_RE, type SupabaseConfig } from '../lib/supabase';
 
 export interface ActionState {
   success: boolean;
@@ -13,13 +14,12 @@ const ALLOWED_CV_MIME = ['application/pdf', 'application/msword', 'application/v
 const ALLOWED_CV_EXT = ['pdf', 'doc', 'docx'];
 const MAX_CV_SIZE = 5 * 1024 * 1024; // 5MB
 
-// Sube la hoja de vida al bucket privado usando la clave admin (server-only).
+// Sube la hoja de vida al bucket privado usando la clave de servicio (solo servidor).
 // El bucket nunca se expone al cliente: solo el admin autenticado puede
 // descargar el archivo más adelante vía /api/voluntarios-cv/[id].
-async function subirHojaVida(file: File, insforgeUrl: string): Promise<{ key: string; nombre: string } | { error: string }> {
-  const adminKey = process.env.INSFORGE_API_KEY;
-  if (!adminKey) {
-    console.error('Falta INSFORGE_API_KEY para subir la hoja de vida.');
+async function subirHojaVida(file: File, cfg: SupabaseConfig): Promise<{ key: string; nombre: string } | { error: string }> {
+  if (!cfg.serviceKey) {
+    console.error('Falta SUPABASE_SERVICE_ROLE_KEY para subir la hoja de vida.');
     return { error: 'No se pudo procesar el archivo en este momento. Intenta enviar el formulario sin la hoja de vida.' };
   }
   if (file.size > MAX_CV_SIZE) {
@@ -31,16 +31,18 @@ async function subirHojaVida(file: File, insforgeUrl: string): Promise<{ key: st
     return { error: 'La hoja de vida debe ser un archivo PDF o Word (.doc, .docx).' };
   }
 
-  const base = insforgeUrl.replace(/\/+$/, '');
-  const key = `${crypto.randomUUID()}.${ext || 'pdf'}`;
-  const uploadFd = new FormData();
-  uploadFd.append('file', file, key);
+  const safeExt = ALLOWED_CV_EXT.includes(ext) ? ext : 'pdf';
+  const key = `${crypto.randomUUID()}.${safeExt}`;
 
   try {
-    const res = await fetch(`${base}/api/storage/buckets/${BUCKET_HOJAS_VIDA}/objects/${key}`, {
-      method: 'PUT',
-      headers: { Authorization: `Bearer ${adminKey}` },
-      body: uploadFd,
+    const res = await fetch(storageObjectUrl(cfg, BUCKET_HOJAS_VIDA, key), {
+      method: 'POST',
+      headers: {
+        ...sbHeaders(cfg.serviceKey),
+        'Content-Type': file.type || 'application/octet-stream',
+        'x-upsert': 'false',
+      },
+      body: await file.arrayBuffer(),
     });
 
     if (!res.ok) {
@@ -50,7 +52,7 @@ async function subirHojaVida(file: File, insforgeUrl: string): Promise<{ key: st
     }
 
     return { key, nombre: file.name };
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error de red subiendo hoja de vida:', error);
     return { error: 'Error de red al subir la hoja de vida.' };
   }
@@ -70,15 +72,12 @@ export async function submitContact(prevState: ActionState | any, formData: Form
       return { error: 'Faltan campos obligatorios.', success: false };
     }
 
-    const insforgeUrl = process.env.NEXT_PUBLIC_INSFORGE_URL || process.env.VITE_INSFORGE_URL || process.env.INSFORGE_URL;
-    const insforgeKey = process.env.NEXT_PUBLIC_INSFORGE_ANON_KEY || process.env.VITE_INSFORGE_ANON_KEY || process.env.INSFORGE_ANON_KEY;
+    const cfg = getSupabaseConfig();
 
-    if (!insforgeUrl || !insforgeKey) {
-      const missing = !insforgeUrl ? 'INSFORGE_URL' : 'INSFORGE_ANON_KEY';
-      console.error(`Error de configuración: Falta ${missing}`);
-      
-      // Fallback for demonstration/local testing if env vars are missing
-      // We will still send the simulated email and return success
+    if (!cfg) {
+      console.error('Error de configuración: faltan NEXT_PUBLIC_SUPABASE_URL o NEXT_PUBLIC_SUPABASE_ANON_KEY');
+
+      // Fallback de demostración/pruebas locales si faltan las variables de entorno
       console.warn("⚠️ Utilizando modo demostración local para registrar contacto.");
       await sendAutomatedEmail(email, nombre, origen === 'voluntarios' ? 'voluntario' : origen === 'donaciones' ? 'donante' : 'contacto', { pais: pais || undefined, tipo: tipo || undefined, mensaje: mensaje || undefined, monto: monto }).catch(console.error);
       return { 
@@ -89,12 +88,7 @@ export async function submitContact(prevState: ActionState | any, formData: Form
 
     // Rutear dinámicamente según el origen (voluntarios, donaciones, contactos)
     const table = origen === 'voluntarios' ? 'voluntarios' : origen === 'donaciones' ? 'donaciones' : 'contactos';
-    const base = insforgeUrl.replace(/\/$/, '');
-
-    // RUTA OFICIAL DE INSFORGE: /api/database/records/{tabla}
-    const endpoint = `${base}/api/database/records/${table}`;
-
-    console.log(`🚀 Enviando datos a Insforge: ${endpoint}`);
+    const endpoint = restUrl(cfg, table);
 
     // Hoja de vida (solo aplica a voluntarios): se sube ANTES de insertar
     // el registro para poder guardar la clave del archivo en el mismo insert.
@@ -104,7 +98,7 @@ export async function submitContact(prevState: ActionState | any, formData: Form
     if (table === 'voluntarios') {
       const hojaVidaFile = formData.get('hoja_vida') as File | null;
       if (hojaVidaFile && hojaVidaFile.size > 0) {
-        const resultado = await subirHojaVida(hojaVidaFile, insforgeUrl);
+        const resultado = await subirHojaVida(hojaVidaFile, cfg);
         if ('error' in resultado) {
           return { error: resultado.error, success: false };
         }
@@ -134,9 +128,8 @@ export async function submitContact(prevState: ActionState | any, formData: Form
       let response = await fetch(endpoint, {
         method: 'POST',
         headers: {
+          ...sbHeaders(cfg.anonKey),
           'Content-Type': 'application/json',
-          'apikey': insforgeKey,
-          'Authorization': `Bearer ${insforgeKey}`,
           'Prefer': 'return=minimal'
         },
         body: JSON.stringify(payload)
@@ -144,11 +137,11 @@ export async function submitContact(prevState: ActionState | any, formData: Form
 
       if (!response.ok) {
         const errorText = await response.text();
-        console.warn(`❌ Error en primer intento Insforge (${response.status}):`, errorText);
+        console.warn(`❌ Error en primer intento (${response.status}):`, errorText);
         
         // Auto-detect if database schema is missing the new columns (estado, habilidades)
         if ((errorText.includes('column') || errorText.includes('estado') || errorText.includes('habilidades')) && table === 'voluntarios') {
-          console.warn("⚠️ Columnas 'estado' o 'habilidades' no existen en la base de datos remota. Reintentando inserción con campos base...");
+          console.warn("⚠️ Columnas 'estado' o 'habilidades' no existen en la base de datos. Reintentando inserción con campos base...");
           
           const fallbackPayload = {
             nombre,
@@ -161,9 +154,8 @@ export async function submitContact(prevState: ActionState | any, formData: Form
           response = await fetch(endpoint, {
             method: 'POST',
             headers: {
+              ...sbHeaders(cfg.anonKey),
               'Content-Type': 'application/json',
-              'apikey': insforgeKey,
-              'Authorization': `Bearer ${insforgeKey}`,
               'Prefer': 'return=minimal'
             },
             body: JSON.stringify(fallbackPayload)
@@ -173,7 +165,7 @@ export async function submitContact(prevState: ActionState | any, formData: Form
 
       if (!response.ok) {
         const errorText = await response.text();
-        console.error(`❌ Error definitivo en Insforge (${response.status}):`, errorText);
+        console.error(`❌ Error definitivo (${response.status}):`, errorText);
         
         let finalMsg = errorText;
         try {
@@ -181,7 +173,7 @@ export async function submitContact(prevState: ActionState | any, formData: Form
           finalMsg = parsed.message || parsed.hint || errorText;
         } catch (e) {}
         
-        return { error: `Error de Insforge: ${finalMsg}`, success: false };
+        return { error: `Error al guardar los datos: ${finalMsg}`, success: false };
       }
 
       console.log(`✅ ¡ÉXITO! Datos guardados en la tabla: ${table}`);
@@ -202,32 +194,26 @@ export async function submitContact(prevState: ActionState | any, formData: Form
   }
 }
 
-// Fetch records from Insforge in real-time
+const NO_CONFIG = 'Base de datos no configurada (faltan variables de Supabase).';
+
+// Fetch records en tiempo real (RLS: el token del admin decide qué se ve)
 export async function getRecords(table: string, token?: string): Promise<any[]> {
   try {
-    const insforgeUrl = process.env.NEXT_PUBLIC_INSFORGE_URL || process.env.VITE_INSFORGE_URL || process.env.INSFORGE_URL;
-    const insforgeKey = process.env.NEXT_PUBLIC_INSFORGE_ANON_KEY || process.env.VITE_INSFORGE_ANON_KEY || process.env.INSFORGE_ANON_KEY;
-
-    if (!insforgeUrl || !insforgeKey) {
+    const cfg = getSupabaseConfig();
+    if (!cfg) {
       console.warn("DB URL/Key missing. Returning empty array.");
       return [];
     }
+    if (!isAdminTable(table)) return [];
 
-    const base = insforgeUrl.replace(/\/$/, '');
-    const endpoint = `${base}/api/database/records/${table}`;
-
-    const response = await fetch(endpoint, {
+    const response = await fetch(restUrl(cfg, `${table}?select=*&order=created_at.desc`), {
       method: 'GET',
-      headers: {
-        'apikey': insforgeKey,
-        'Authorization': `Bearer ${token || insforgeKey}`,
-        'Content-Type': 'application/json'
-      },
-      next: { revalidate: 0 } // Deshabilitar caché para obtener datos frescos en tiempo real
+      headers: { ...sbHeaders(cfg.anonKey, token), 'Content-Type': 'application/json' },
+      cache: 'no-store'
     });
 
     if (!response.ok) {
-      throw new Error(`Insforge returned status ${response.status}`);
+      throw new Error(`Supabase returned status ${response.status}`);
     }
 
     const data = await response.json();
@@ -238,94 +224,60 @@ export async function getRecords(table: string, token?: string): Promise<any[]> 
   }
 }
 
-// Authenticate administrator credentials against Insforge/Supabase Auth API
+// Autentica al administrador con Supabase Auth (correo + contraseña).
+// Solo entran cuentas con app_metadata.role = 'admin'.
 export async function loginAdmin(email: string, password: string): Promise<{ success: boolean; token?: string; error?: string }> {
   try {
-    const insforgeUrl = process.env.NEXT_PUBLIC_INSFORGE_URL || process.env.VITE_INSFORGE_URL || process.env.INSFORGE_URL;
-    const insforgeKey = process.env.NEXT_PUBLIC_INSFORGE_ANON_KEY || process.env.VITE_INSFORGE_ANON_KEY || process.env.INSFORGE_ANON_KEY;
-
-    if (!insforgeUrl || !insforgeKey) {
-      console.warn("DB URL/Key missing. Fallback to local admin credentials.");
-      if (email === 'admin@launionamericana.org' && password === 'admin123') {
-        return { success: true, token: 'mock-local-token' };
-      }
-      return { success: false, error: 'Credenciales inválidas en modo demostración local.' };
+    const cfg = getSupabaseConfig();
+    if (!cfg) {
+      console.error('Login admin: faltan variables de entorno de Supabase.');
+      return { success: false, error: 'El servicio de autenticación no está configurado.' };
     }
 
-    const base = insforgeUrl.replace(/\/$/, '');
-    // Official Insforge session creation REST endpoint
-    const endpoint = `${base}/api/auth/sessions?client_type=server`;
-
-    console.log(`🚀 Intentando autenticación en Insforge: ${endpoint}`);
-
-    const response = await fetch(endpoint, {
+    const response = await fetch(`${cfg.url}/auth/v1/token?grant_type=password`, {
       method: 'POST',
-      headers: {
-        'apikey': insforgeKey,
-        'Authorization': `Bearer ${insforgeKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({ email, password })
+      headers: { apikey: cfg.anonKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: (email || '').trim(), password }),
+      cache: 'no-store'
     });
 
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
 
-    if (!response.ok) {
-      console.error("❌ Error de autenticación en Insforge:", data);
-      
-      // Fallback local: Si falla en la nube pero es el administrador de pruebas local
-      if (email === 'admin@launionamericana.org' && password === 'admin123') {
-        console.warn("⚠️ Credenciales fallaron en la nube, pero se usó fallback local admin.");
-        return { success: true, token: 'mock-local-token' };
-      }
-      
-      return { success: false, error: data.message || 'Credenciales incorrectas de Insforge.' };
+    if (!response.ok || !data.access_token) {
+      console.error('❌ Error de autenticación en Supabase:', response.status, data?.error_code || data?.msg);
+      return { success: false, error: 'Correo o contraseña incorrectos.' };
     }
 
-    console.log("✅ Autenticación exitosa con Insforge Auth!");
-    return { success: true, token: data.accessToken };
+    if (data.user?.app_metadata?.role !== 'admin') {
+      return { success: false, error: 'Tu cuenta no tiene permisos de administrador.' };
+    }
+
+    return { success: true, token: data.access_token };
   } catch (error: any) {
-    console.error("Error en loginAdmin:", error);
-    // Fallback local en caso de error de red
-    if (email === 'admin@launionamericana.org' && password === 'admin123') {
-      return { success: true, token: 'mock-local-token' };
-    }
-    return { success: false, error: `Error de conexión: ${error.message}` };
+    console.error('Error en loginAdmin:', error);
+    return { success: false, error: 'No se pudo conectar con el servidor de autenticación.' };
   }
 }
 
-// Update a record (using PATCH)
+// Update a record (PATCH)
 export async function updateRecord(table: string, id: string, values: any, token?: string): Promise<{ success: boolean; error?: string }> {
   try {
-    const insforgeUrl = process.env.NEXT_PUBLIC_INSFORGE_URL || process.env.VITE_INSFORGE_URL || process.env.INSFORGE_URL;
-    const insforgeKey = process.env.NEXT_PUBLIC_INSFORGE_ANON_KEY || process.env.VITE_INSFORGE_ANON_KEY || process.env.INSFORGE_ANON_KEY;
+    const cfg = getSupabaseConfig();
+    if (!cfg) return { success: false, error: NO_CONFIG };
+    if (!isAdminTable(table) || !UUID_RE.test(id)) return { success: false, error: 'Solicitud inválida.' };
 
-    if (!insforgeUrl || !insforgeKey) {
-      return { success: false, error: 'Database key or URL missing' };
-    }
-
-    const base = insforgeUrl.replace(/\/$/, '');
-    const endpoint = `${base}/api/database/records/${table}?id=eq.${id}`;
+    const endpoint = restUrl(cfg, `${table}?id=eq.${id}`);
+    const headers = { ...sbHeaders(cfg.anonKey, token), 'Content-Type': 'application/json' };
 
     // Si es la tabla de voluntarios y estamos cambiando el estado, obtenemos los datos antes de actualizar
     let volunteerData: { nombre: string; email: string } | null = null;
     if (table === 'voluntarios' && (values.estado === 'Aprobado' || values.estado === 'Rechazado')) {
       try {
-        const fetchResponse = await fetch(endpoint, {
-          method: 'GET',
-          headers: {
-            'apikey': insforgeKey,
-            'Authorization': `Bearer ${token || insforgeKey}`,
-            'Content-Type': 'application/json'
-          }
-        });
+        const fetchResponse = await fetch(`${endpoint}&select=nombre,email`, { method: 'GET', headers, cache: 'no-store' });
         if (fetchResponse.ok) {
           const data = await fetchResponse.json();
           if (Array.isArray(data) && data.length > 0) {
-            volunteerData = {
-              nombre: data[0].nombre,
-              email: data[0].email
-            };
+            volunteerData = { nombre: data[0].nombre, email: data[0].email };
           }
         }
       } catch (err) {
@@ -335,18 +287,13 @@ export async function updateRecord(table: string, id: string, values: any, token
 
     const response = await fetch(endpoint, {
       method: 'PATCH',
-      headers: {
-        'apikey': insforgeKey,
-        'Authorization': `Bearer ${token || insforgeKey}`,
-        'Content-Type': 'application/json',
-        'Prefer': 'return=minimal'
-      },
+      headers: { ...headers, 'Prefer': 'return=minimal' },
       body: JSON.stringify(values)
     });
 
     if (!response.ok) {
       const txt = await response.text();
-      throw new Error(`Failed to update: ${txt}`);
+      throw new Error(`Failed to update (${response.status}): ${txt}`);
     }
 
     // Si la actualización fue exitosa y tenemos los datos del voluntario, disparamos el correo
@@ -362,31 +309,21 @@ export async function updateRecord(table: string, id: string, values: any, token
   }
 }
 
-// Delete a record (using DELETE)
+// Delete a record (DELETE)
 export async function deleteRecord(table: string, id: string, token?: string): Promise<{ success: boolean; error?: string }> {
   try {
-    const insforgeUrl = process.env.NEXT_PUBLIC_INSFORGE_URL || process.env.VITE_INSFORGE_URL || process.env.INSFORGE_URL;
-    const insforgeKey = process.env.NEXT_PUBLIC_INSFORGE_ANON_KEY || process.env.VITE_INSFORGE_ANON_KEY || process.env.INSFORGE_ANON_KEY;
+    const cfg = getSupabaseConfig();
+    if (!cfg) return { success: false, error: NO_CONFIG };
+    if (!isAdminTable(table) || !UUID_RE.test(id)) return { success: false, error: 'Solicitud inválida.' };
 
-    if (!insforgeUrl || !insforgeKey) {
-      return { success: false, error: 'Database key or URL missing' };
-    }
-
-    const base = insforgeUrl.replace(/\/$/, '');
-    const endpoint = `${base}/api/database/records/${table}?id=eq.${id}`;
-
-    const response = await fetch(endpoint, {
+    const response = await fetch(restUrl(cfg, `${table}?id=eq.${id}`), {
       method: 'DELETE',
-      headers: {
-        'apikey': insforgeKey,
-        'Authorization': `Bearer ${token || insforgeKey}`,
-        'Content-Type': 'application/json'
-      }
+      headers: { ...sbHeaders(cfg.anonKey, token), 'Content-Type': 'application/json' }
     });
 
     if (!response.ok) {
       const txt = await response.text();
-      throw new Error(`Failed to delete: ${txt}`);
+      throw new Error(`Failed to delete (${response.status}): ${txt}`);
     }
 
     return { success: true };
@@ -399,30 +336,18 @@ export async function deleteRecord(table: string, id: string, token?: string): P
 // Create a contact record directly (from CRM portal)
 export async function createContactRecord(values: { nombre: string; email: string; tipo: string; pais?: string; mensaje?: string }, token?: string): Promise<{ success: boolean; error?: string }> {
   try {
-    const insforgeUrl = process.env.NEXT_PUBLIC_INSFORGE_URL || process.env.VITE_INSFORGE_URL || process.env.INSFORGE_URL;
-    const insforgeKey = process.env.NEXT_PUBLIC_INSFORGE_ANON_KEY || process.env.VITE_INSFORGE_ANON_KEY || process.env.INSFORGE_ANON_KEY;
+    const cfg = getSupabaseConfig();
+    if (!cfg) return { success: false, error: NO_CONFIG };
 
-    if (!insforgeUrl || !insforgeKey) {
-      return { success: false, error: 'Database key or URL missing' };
-    }
-
-    const base = insforgeUrl.replace(/\/$/, '');
-    const endpoint = `${base}/api/database/records/contactos`;
-
-    const response = await fetch(endpoint, {
+    const response = await fetch(restUrl(cfg, 'contactos'), {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'apikey': insforgeKey,
-        'Authorization': `Bearer ${token || insforgeKey}`,
-        'Prefer': 'return=minimal'
-      },
+      headers: { ...sbHeaders(cfg.anonKey, token), 'Content-Type': 'application/json', 'Prefer': 'return=minimal' },
       body: JSON.stringify(values)
     });
 
     if (!response.ok) {
       const txt = await response.text();
-      throw new Error(`Failed to create: ${txt}`);
+      throw new Error(`Failed to create (${response.status}): ${txt}`);
     }
 
     return { success: true };

@@ -1,15 +1,7 @@
 import { NextResponse } from 'next/server';
+import { getSupabaseConfig, sbHeaders, restUrl, storageReadUrl, UUID_RE } from '../../../lib/supabase';
 
 const BUCKET = 'documentos-legales';
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function getInsforgeConfig() {
-  const url = process.env.NEXT_PUBLIC_INSFORGE_URL || process.env.VITE_INSFORGE_URL || process.env.INSFORGE_URL;
-  const anonKey = process.env.NEXT_PUBLIC_INSFORGE_ANON_KEY || process.env.VITE_INSFORGE_ANON_KEY || process.env.INSFORGE_ANON_KEY;
-  const adminKey = process.env.INSFORGE_API_KEY;
-  if (!url) return null;
-  return { base: url.replace(/\/+$/, ''), anonKey, adminKey };
-}
 
 // Sirve el PDF en línea para el visor seguro. Nunca expone el objeto de Storage
 // directamente al navegador: siempre pasa por este endpoint server-side.
@@ -23,15 +15,15 @@ export async function GET(
     return NextResponse.json({ error: 'Identificador inválido' }, { status: 400 });
   }
 
-  const cfg = getInsforgeConfig();
-  if (!cfg || !cfg.anonKey || !cfg.adminKey) {
+  const cfg = getSupabaseConfig();
+  if (!cfg || !cfg.serviceKey) {
     return NextResponse.json({ error: 'Configuración de servidor incompleta' }, { status: 500 });
   }
 
   try {
     // 1) Confirmar que el documento existe y está activo (RLS: público solo ve activo = true)
-    const rowRes = await fetch(`${cfg.base}/api/database/records/documentos_legales?id=eq.${id}`, {
-      headers: { apikey: cfg.anonKey, Authorization: `Bearer ${cfg.anonKey}` },
+    const rowRes = await fetch(restUrl(cfg, `documentos_legales?id=eq.${id}&activo=eq.true&select=storage_key`), {
+      headers: sbHeaders(cfg.anonKey),
       cache: 'no-store',
     });
 
@@ -46,8 +38,8 @@ export async function GET(
     }
 
     // 2) Descargar el archivo del bucket privado con la clave administrativa (solo servidor)
-    const objRes = await fetch(`${cfg.base}/api/storage/buckets/${BUCKET}/objects/${doc.storage_key}`, {
-      headers: { Authorization: `Bearer ${cfg.adminKey}` },
+    const objRes = await fetch(storageReadUrl(cfg, BUCKET, doc.storage_key), {
+      headers: sbHeaders(cfg.serviceKey),
       cache: 'no-store',
     });
 

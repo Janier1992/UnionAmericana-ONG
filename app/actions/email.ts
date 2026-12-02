@@ -41,7 +41,7 @@ export interface EmailContactData {
 // ─── IN-MEMORY LOG (compatible con entornos serverless como Hostinger) ────────
 // Nota: En serverless el sistema de archivos es de solo lectura, por lo que
 // los logs se mantienen en memoria durante la sesión del proceso y NO persisten
-// entre reinicios. Para persistencia real, usa una base de datos (InsForge/Supabase).
+// entre reinicios. Para persistencia real, usa una base de datos (Supabase).
 let inMemoryLogs: EmailLog[] = [];
 
 // ─── BRANDING CONSTANTS ────────────────────────────────────────────────

@@ -1,5 +1,7 @@
 'use server';
 
+import { getSupabaseConfig, sbHeaders, restUrl, storageObjectUrl, UUID_RE } from '../lib/supabase';
+
 export interface DocumentoLegal {
   id: string;
   titulo: string;
@@ -14,27 +16,15 @@ export interface DocumentoLegal {
 
 const BUCKET = 'documentos-legales';
 
-function getInsforgeConfig() {
-  const url = process.env.NEXT_PUBLIC_INSFORGE_URL || process.env.VITE_INSFORGE_URL || process.env.INSFORGE_URL;
-  const anonKey = process.env.NEXT_PUBLIC_INSFORGE_ANON_KEY || process.env.VITE_INSFORGE_ANON_KEY || process.env.INSFORGE_ANON_KEY;
-  const adminKey = process.env.INSFORGE_API_KEY;
-  if (!url) return null;
-  return { base: url.replace(/\/+$/, ''), anonKey, adminKey };
-}
-
 // Lista los documentos activos para el módulo público (RLS ya filtra activo = true)
 export async function listarDocumentosLegales(): Promise<DocumentoLegal[]> {
-  const cfg = getInsforgeConfig();
-  if (!cfg || !cfg.anonKey) return [];
+  const cfg = getSupabaseConfig();
+  if (!cfg) return [];
 
   try {
-    const res = await fetch(`${cfg.base}/api/database/records/documentos_legales?order=orden.asc`, {
-      headers: {
-        apikey: cfg.anonKey,
-        Authorization: `Bearer ${cfg.anonKey}`,
-        'Content-Type': 'application/json',
-      },
-      next: { revalidate: 0 },
+    const res = await fetch(restUrl(cfg, 'documentos_legales?activo=eq.true&order=orden.asc'), {
+      headers: { ...sbHeaders(cfg.anonKey), 'Content-Type': 'application/json' },
+      cache: 'no-store',
     });
     if (!res.ok) return [];
     const data = await res.json();
@@ -47,17 +37,13 @@ export async function listarDocumentosLegales(): Promise<DocumentoLegal[]> {
 
 // Lista TODOS los documentos (incl. inactivos) para el panel admin
 export async function listarDocumentosLegalesAdmin(token: string): Promise<DocumentoLegal[]> {
-  const cfg = getInsforgeConfig();
-  if (!cfg || !cfg.anonKey) return [];
+  const cfg = getSupabaseConfig();
+  if (!cfg) return [];
 
   try {
-    const res = await fetch(`${cfg.base}/api/database/records/documentos_legales?order=orden.asc`, {
-      headers: {
-        apikey: cfg.anonKey,
-        Authorization: `Bearer ${token || cfg.anonKey}`,
-        'Content-Type': 'application/json',
-      },
-      next: { revalidate: 0 },
+    const res = await fetch(restUrl(cfg, 'documentos_legales?order=orden.asc'), {
+      headers: { ...sbHeaders(cfg.anonKey, token), 'Content-Type': 'application/json' },
+      cache: 'no-store',
     });
     if (!res.ok) return [];
     const data = await res.json();
@@ -76,15 +62,15 @@ export interface SubirDocumentoResult {
 
 // Sube un PDF a Storage (privado) y crea el registro en documentos_legales.
 // El INSERT viaja con el token del admin autenticado: si el token no es válido,
-// InsForge lo rechaza (la política RLS de INSERT exige rol authenticated),
+// Supabase lo rechaza (la política RLS de INSERT exige rol authenticated),
 // y nunca llegamos a tocar Storage con la clave administrativa.
 export async function subirDocumentoLegal(formData: FormData, token: string): Promise<SubirDocumentoResult> {
-  const cfg = getInsforgeConfig();
-  if (!cfg || !cfg.anonKey) {
-    return { success: false, error: 'Configuración de InsForge no disponible.' };
+  const cfg = getSupabaseConfig();
+  if (!cfg) {
+    return { success: false, error: 'Configuración de Supabase no disponible.' };
   }
-  if (!cfg.adminKey) {
-    return { success: false, error: 'Falta configurar INSFORGE_API_KEY en el servidor para subir a Storage.' };
+  if (!cfg.serviceKey) {
+    return { success: false, error: 'Falta configurar SUPABASE_SERVICE_ROLE_KEY en el servidor para subir a Storage.' };
   }
   if (!token) {
     return { success: false, error: 'Sesión administrativa requerida.' };
@@ -107,17 +93,16 @@ export async function subirDocumentoLegal(formData: FormData, token: string): Pr
     return { success: false, error: 'El título es obligatorio.' };
   }
 
-  const insertEndpoint = `${cfg.base}/api/database/records/documentos_legales`;
+  const insertEndpoint = restUrl(cfg, 'documentos_legales');
   let newId: string | null = null;
 
   try {
-    // 1) Crear la fila (gate de autenticación real contra InsForge)
+    // 1) Crear la fila (gate de autenticación real: la política RLS exige rol admin)
     const insertRes = await fetch(insertEndpoint, {
       method: 'POST',
       headers: {
+        ...sbHeaders(cfg.anonKey, token),
         'Content-Type': 'application/json',
-        apikey: cfg.anonKey,
-        Authorization: `Bearer ${token}`,
         Prefer: 'return=representation',
       },
       body: JSON.stringify([{
@@ -147,13 +132,10 @@ export async function subirDocumentoLegal(formData: FormData, token: string): Pr
 
     // 2) Subir el archivo a Storage (bucket privado) usando la clave admin, server-side
     const storageKey = `${newId}.pdf`;
-    const uploadFd = new FormData();
-    uploadFd.append('file', file, storageKey);
-
-    const uploadRes = await fetch(`${cfg.base}/api/storage/buckets/${BUCKET}/objects/${storageKey}`, {
-      method: 'PUT',
-      headers: { Authorization: `Bearer ${cfg.adminKey}` },
-      body: uploadFd,
+    const uploadRes = await fetch(storageObjectUrl(cfg, BUCKET, storageKey), {
+      method: 'POST',
+      headers: { ...sbHeaders(cfg.serviceKey), 'Content-Type': 'application/pdf', 'x-upsert': 'false' },
+      body: await file.arrayBuffer(),
     });
 
     if (!uploadRes.ok) {
@@ -161,7 +143,7 @@ export async function subirDocumentoLegal(formData: FormData, token: string): Pr
       // rollback: eliminar la fila huérfana
       await fetch(`${insertEndpoint}?id=eq.${newId}`, {
         method: 'DELETE',
-        headers: { apikey: cfg.anonKey, Authorization: `Bearer ${token}` },
+        headers: sbHeaders(cfg.anonKey, token),
       }).catch(() => {});
       return { success: false, error: `Error al subir el archivo: ${txt}` };
     }
@@ -170,9 +152,8 @@ export async function subirDocumentoLegal(formData: FormData, token: string): Pr
     const updateRes = await fetch(`${insertEndpoint}?id=eq.${newId}`, {
       method: 'PATCH',
       headers: {
+        ...sbHeaders(cfg.anonKey, token),
         'Content-Type': 'application/json',
-        apikey: cfg.anonKey,
-        Authorization: `Bearer ${token}`,
         Prefer: 'return=representation',
       },
       body: JSON.stringify({ storage_key: storageKey }),
@@ -192,7 +173,7 @@ export async function subirDocumentoLegal(formData: FormData, token: string): Pr
     if (newId) {
       await fetch(`${insertEndpoint}?id=eq.${newId}`, {
         method: 'DELETE',
-        headers: { apikey: cfg.anonKey!, Authorization: `Bearer ${token}` },
+        headers: sbHeaders(cfg.anonKey, token),
       }).catch(() => {});
     }
     return { success: false, error: `Error inesperado: ${error.message}` };
@@ -206,18 +187,21 @@ export interface EliminarDocumentoResult {
 
 // Elimina la fila (gate de autenticación) y, si eso funcionó, el objeto en Storage.
 export async function eliminarDocumentoLegal(id: string, storageKey: string, token: string): Promise<EliminarDocumentoResult> {
-  const cfg = getInsforgeConfig();
-  if (!cfg || !cfg.anonKey) {
-    return { success: false, error: 'Configuración de InsForge no disponible.' };
+  const cfg = getSupabaseConfig();
+  if (!cfg) {
+    return { success: false, error: 'Configuración de Supabase no disponible.' };
   }
   if (!token) {
     return { success: false, error: 'Sesión administrativa requerida.' };
   }
+  if (!UUID_RE.test(id)) {
+    return { success: false, error: 'Identificador inválido.' };
+  }
 
   try {
-    const deleteRes = await fetch(`${cfg.base}/api/database/records/documentos_legales?id=eq.${id}`, {
+    const deleteRes = await fetch(restUrl(cfg, `documentos_legales?id=eq.${id}`), {
       method: 'DELETE',
-      headers: { apikey: cfg.anonKey, Authorization: `Bearer ${token}` },
+      headers: sbHeaders(cfg.anonKey, token),
     });
 
     if (!deleteRes.ok) {
@@ -228,10 +212,10 @@ export async function eliminarDocumentoLegal(id: string, storageKey: string, tok
       return { success: false, error: `Error al eliminar el registro: ${txt}` };
     }
 
-    if (cfg.adminKey && storageKey) {
-      await fetch(`${cfg.base}/api/storage/buckets/${BUCKET}/objects/${storageKey}`, {
+    if (cfg.serviceKey && storageKey) {
+      await fetch(storageObjectUrl(cfg, BUCKET, storageKey), {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${cfg.adminKey}` },
+        headers: sbHeaders(cfg.serviceKey),
       }).catch((e) => console.error('Error eliminando objeto de Storage:', e));
     }
 
