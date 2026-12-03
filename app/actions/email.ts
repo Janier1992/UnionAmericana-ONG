@@ -49,12 +49,14 @@ export interface EmailContactData {
 let inMemoryLogs: EmailLog[] = [];
 
 // ─── BRANDING CONSTANTS ────────────────────────────────────────────────
-const LOGO_URL = 'https://launionamericana.org/logo_oficial_ua.jpg';
+// Logo oficial (el mismo de la landing), en versión liviana para correo. Dominio canónico con www (sin redirección).
+const LOGO_URL = 'https://www.launionamericana.org/logo_email.png';
 const BRAND = {
   darkBlue: '#1B4F72',
   mediumBlue: '#2471A3',
   lightBlue: '#5DADE2',
   accentGreen: '#27AE60',
+  tagline: '#BFE3FF', // celeste claro: legible sobre el azul oscuro del encabezado
   darkGreen: '#1E8449',
   bgDark: '#0A1628',
   bgCard: '#0F2137',
@@ -141,11 +143,17 @@ function emailHeader(): string {
   return `
     <tr>
       <td style="padding: 0;">
-        <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background: linear-gradient(135deg, ${BRAND.darkBlue} 0%, ${BRAND.bgDark} 100%); border-bottom: 3px solid ${BRAND.accentGreen};">
+        <table width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${BRAND.darkBlue}" style="background-color: ${BRAND.darkBlue}; background: linear-gradient(135deg, ${BRAND.darkBlue} 0%, ${BRAND.bgDark} 100%); border-bottom: 3px solid ${BRAND.accentGreen};">
           <tr>
             <td style="padding: 30px 30px 20px 30px; text-align: center;">
-              <img src="${LOGO_URL}" alt="La Unión Americana" width="200" style="display: block; margin: 0 auto; max-width: 200px; height: auto;" />
-              <p style="color: ${BRAND.accentGreen}; font-family: 'Segoe UI', sans-serif; font-size: 11px; letter-spacing: 3px; text-transform: uppercase; font-weight: 700; margin: 15px 0 0 0;">
+              <table cellpadding="0" cellspacing="0" border="0" align="center" style="margin: 0 auto;">
+                <tr>
+                  <td bgcolor="#FFFFFF" style="background-color: #FFFFFF; border-radius: 14px; padding: 10px 16px;">
+                    <img src="${LOGO_URL}" alt="La Unión Americana — Cambiando vidas" width="240" style="display: block; width: 240px; max-width: 100%; height: auto;" />
+                  </td>
+                </tr>
+              </table>
+              <p style="color: ${BRAND.tagline}; font-family: 'Segoe UI', sans-serif; font-size: 12px; letter-spacing: 3px; text-transform: uppercase; font-weight: 700; margin: 18px 0 0 0;">
                 Una Sola Fuerza · Cien Naciones
               </p>
             </td>
