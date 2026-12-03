@@ -11,6 +11,8 @@ import { useEffect, useState } from 'react';
 export default function AntiSpamFields() {
   const [ts, setTs] = useState('');
   useEffect(() => {
+    // Se fija tras montar (no en el render) para no desajustar la hidratación del servidor
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setTs(String(Date.now()));
   }, []);
 
