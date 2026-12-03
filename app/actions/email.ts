@@ -40,6 +40,8 @@ export interface EmailContactData {
   tipo?: string;
   mensaje?: string;
   monto?: string;
+  // Aviso cuando la hoja de vida no pudo adjuntarse (la solicitud se guarda igual)
+  cvNota?: string;
 }
 
 // ─── IN-MEMORY LOG (compatible con entornos serverless como Hostinger) ────────
@@ -288,6 +290,7 @@ function getVolunteerWelcomeHTML(data: EmailContactData): string {
                 ${data.pais ? dataRow('País', data.pais) : ''}
                 ${data.tipo ? dataRow('Participación', data.tipo) : ''}
                 ${dataRow('Estado', '🟡 Pendiente de Inducción', BRAND.accentGreen)}
+                ${data.cvNota ? dataRow('Hoja de vida', data.cvNota, '#C0392B') : ''}
               </table>
             </td>
           </tr>
@@ -546,6 +549,7 @@ function getAdminDonationAlertHTML(data: EmailContactData): string {
                 ${data.mensaje ? dataRow('Detalles del Aporte', data.mensaje) : ''}
                 ${dataRow('Fecha de Registro', timestamp, BRAND.textMuted)}
                 ${dataRow('Estado', '🔵 Pendiente de Verificación', BRAND.mediumBlue)}
+                ${data.cvNota ? dataRow('Hoja de vida', data.cvNota, '#C0392B') : ''}
               </table>
             </td>
           </tr>
@@ -643,6 +647,7 @@ export async function sendAutomatedEmail(
     pais: extraData?.pais || undefined,
     tipo: extraData?.tipo || undefined,
     mensaje: extraData?.mensaje || undefined,
+    cvNota: extraData?.cvNota || undefined,
   };
 
   // ── 1. Correo de bienvenida/confirmación al usuario ──────────────
