@@ -50,3 +50,26 @@ export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 // Tablas que el panel admin puede leer/editar desde el cliente (lista blanca)
 export const ADMIN_TABLES = ['contactos', 'voluntarios', 'donaciones', 'documentos_legales', 'contacts'] as const;
 export const isAdminTable = (t: string) => (ADMIN_TABLES as readonly string[]).includes(t);
+
+/**
+ * Verifica en el servidor que el token pertenece a un administrador:
+ * Supabase valida la firma y expiración (GET /auth/v1/user) y exigimos
+ * app_metadata.role = 'admin'. Las acciones de servidor son endpoints públicos,
+ * así que toda acción sensible debe llamar a esta función.
+ */
+export async function isAdminToken(token?: string): Promise<boolean> {
+  const cfg = getSupabaseConfig();
+  if (!cfg || !token || !JWT_RE.test(token)) return false;
+  try {
+    const res = await fetch(`${cfg.url}/auth/v1/user`, {
+      headers: { apikey: cfg.anonKey, Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return false;
+    const user = await res.json();
+    return user?.app_metadata?.role === 'admin';
+  } catch {
+    return false;
+  }
+}
