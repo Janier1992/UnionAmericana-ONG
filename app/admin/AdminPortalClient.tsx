@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect } from 'react';
 import { getRecords, loginAdmin, updateRecord, deleteRecord, createContactRecord } from '../actions/contact';
-import { getEmailLogs, type EmailLog } from '../actions/email';
+import { getEmailLogs, sendTestEmailToAdmin, type EmailLog } from '../actions/email';
+import { getSystemStatus, type DiagItem } from '../actions/diagnostico';
 import { listarDocumentosLegalesAdmin, subirDocumentoLegal, eliminarDocumentoLegal, type DocumentoLegal } from '../actions/documentos';
 import { SecurePdfViewer } from '../components/LegalDocuments';
 import { requestPasswordReset, resetPasswordWithCode, resetPasswordWithToken } from '../actions/password-reset';
@@ -86,7 +87,11 @@ export default function AdminPortal() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [isBusy, setIsBusy] = useState(false);
   const [cooldown, setCooldown] = useState(0);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'voluntarios' | 'donaciones' | 'contactos' | 'emails' | 'documentos'>('dashboard');
+  // Diagnóstico del sistema
+  const [diag, setDiag] = useState<DiagItem[] | null>(null);
+  const [diagBusy, setDiagBusy] = useState(false);
+  const [testMailMsg, setTestMailMsg] = useState('');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'voluntarios' | 'donaciones' | 'contactos' | 'emails' | 'documentos' | 'diagnostico'>('dashboard');
 
   // Load session from sessionStorage on mount
   useEffect(() => {
@@ -246,6 +251,21 @@ export default function AdminPortal() {
   };
 
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+
+  const runDiagnostico = async () => {
+    setDiagBusy(true);
+    setDiag(await getSystemStatus(authToken));
+    setDiagBusy(false);
+  };
+
+  const sendTestMail = async () => {
+    setTestMailMsg('Enviando…');
+    const r = await sendTestEmailToAdmin(authToken);
+    setTestMailMsg(r.success
+      ? `✔ Correo de prueba enviado a tu cuenta (${r.to}) desde ${r.from}. Revisa tu bandeja y el spam.`
+      : `✕ No se pudo enviar (desde ${r.from}): ${r.error || 'error desconocido'}`);
+    setEmailLogs(await getEmailLogs(authToken));
+  };
 
   const handleUpdateVolunteerStatus = async (id: string, newStatus: 'Aprobado' | 'Contactado' | 'Rechazado' | 'Pendiente') => {
     setUpdatingId(id);
@@ -656,7 +676,8 @@ export default function AdminPortal() {
             { id: 'donaciones', label: 'Donaciones', icon: '💰' },
             { id: 'contactos', label: 'Aliados', icon: '✉️' },
             { id: 'documentos', label: 'Documentos Legales', icon: '📄' },
-            { id: 'emails', label: 'Correos', icon: '📧' }
+            { id: 'emails', label: 'Correos', icon: '📧' },
+            { id: 'diagnostico', label: 'Diagnóstico', icon: '🩺' }
           ].map(tab => (
             <button
               key={tab.id}
@@ -764,7 +785,8 @@ export default function AdminPortal() {
                activeTab === 'voluntarios' ? 'Registro de Voluntarios' :
                activeTab === 'donaciones' ? 'Gestión de Donaciones' :
                activeTab === 'contactos' ? 'Aliados y Mensajes' :
-               activeTab === 'documentos' ? 'Documentos Legales y Normativos' : 'Historial de Correos'}
+               activeTab === 'documentos' ? 'Documentos Legales y Normativos' :
+               activeTab === 'diagnostico' ? 'Diagnóstico del Sistema' : 'Historial de Correos'}
             </h1>
           </div>
         </div>
@@ -921,7 +943,7 @@ export default function AdminPortal() {
                           border: `1px solid ${item.estado === 'Aprobado' ? '#4caf50' : item.estado === 'Contactado' ? 'var(--color-violet)' : item.estado === 'Rechazado' ? 'var(--color-magenta)' : 'var(--color-cyan)'}`
                         }}>
                           {item.estado === 'Aprobado' ? '✔️ ' : item.estado === 'Contactado' ? '📞 ' : item.estado === 'Rechazado' ? '✕ ' : '🕓 '}
-                          {item.estado || 'Nuevo'}
+                          {item.estado === 'Contactado' ? 'En revisión' : (item.estado || 'Nuevo')}
                         </span>
                       </td>
                       <td style={{ padding: '1.2rem 1rem', textAlign: 'center' }}>
@@ -941,9 +963,9 @@ export default function AdminPortal() {
                                 <button 
                                   onClick={() => handleUpdateVolunteerStatus(item.id, 'Contactado')}
                                   style={{ padding: '0.35rem 0.75rem', borderRadius: '6px', background: 'rgba(50, 166, 0, 0.15)', border: '1px solid rgba(50, 166, 0, 0.3)', color: 'var(--color-violet)', fontSize: '0.8rem', cursor: 'pointer', fontWeight: 600 }}
-                                  title="Marcar como Contactado"
+                                  title="Marcar En revisión (envía un correo al voluntario)"
                                 >
-                                  📞 Contactar
+                                  🔎 En revisión
                                 </button>
                                 <button 
                                   onClick={() => handleUpdateVolunteerStatus(item.id, 'Rechazado')}
@@ -1271,6 +1293,57 @@ export default function AdminPortal() {
         )}
 
         {/* TAB 5: EMAILS INFORMATION */}
+        {activeTab === 'diagnostico' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+            <div className="glass-panel" style={{ padding: '2rem' }}>
+              <h2 style={{ fontSize: '1.5rem', color: '#fff', margin: '0 0 0.5rem 0' }}>Diagnóstico del sistema</h2>
+              <p style={{ color: 'rgba(255,255,255,0.7)', margin: '0 0 1.25rem 0' }}>
+                Comprueba la conexión con Supabase (tablas, registro de solicitudes, archivos) y con Resend (correos).
+                Las pruebas de escritura usan un registro temporal que se borra de inmediato.
+              </p>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem' }}>
+                <button onClick={runDiagnostico} disabled={diagBusy} className="btn btn-primary" style={{ padding: '0.8rem 1.6rem' }}>
+                  {diagBusy ? 'Comprobando…' : 'Ejecutar diagnóstico'}
+                </button>
+                <button onClick={sendTestMail} className="btn btn-secondary" style={{ padding: '0.8rem 1.6rem' }}>
+                  Enviar correo de prueba a mi cuenta
+                </button>
+              </div>
+              {testMailMsg && <p role="status" style={{ marginTop: '1rem', color: testMailMsg.startsWith('✔') ? '#6FE03A' : testMailMsg.startsWith('✕') ? 'var(--color-magenta)' : '#fff' }}>{testMailMsg}</p>}
+            </div>
+
+            {diag && (
+              <div className="glass-panel" style={{ padding: '1.5rem' }}>
+                {diag.map((d, i) => (
+                  <div key={i} style={{ display: 'flex', gap: '0.9rem', padding: '0.8rem 0', borderTop: i ? '1px solid rgba(255,255,255,0.08)' : 'none' }}>
+                    <span aria-hidden="true">{d.estado === 'ok' ? '✅' : d.estado === 'aviso' ? '⚠️' : '❌'}</span>
+                    <div>
+                      <div style={{ color: '#fff', fontWeight: 600 }}>{d.nombre}</div>
+                      <div style={{ color: d.estado === 'error' ? 'var(--color-magenta)' : 'rgba(255,255,255,0.7)', fontSize: '0.9rem' }}>{d.detalle}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="glass-panel" style={{ padding: '1.5rem' }}>
+              <h3 style={{ fontSize: '1.15rem', color: '#fff', margin: '0 0 0.25rem 0' }}>Últimos correos del servidor</h3>
+              <p style={{ color: 'rgba(255,255,255,0.5)', fontSize: '0.8rem', margin: '0 0 1rem 0' }}>Se guardan en memoria: se borran cuando el servidor se reinicia.</p>
+              {emailLogs.length === 0 && <p style={{ color: 'rgba(255,255,255,0.6)' }}>Aún no hay correos desde el último reinicio.</p>}
+              {emailLogs.slice(0, 15).map((l) => (
+                <div key={l.id} style={{ padding: '0.6rem 0', borderTop: '1px solid rgba(255,255,255,0.08)', fontSize: '0.88rem' }}>
+                  <span style={{ color: l.status === 'enviado' ? '#6FE03A' : 'var(--color-magenta)', fontWeight: 700 }}>
+                    {l.status === 'enviado' ? '✔ Enviado' : l.status === 'sin_configurar' ? '✕ Sin configurar' : l.status === 'fallido' ? '✕ Falló' : 'Registrado'}
+                  </span>
+                  <span style={{ color: '#fff' }}> · {l.to}</span>
+                  <span style={{ color: 'rgba(255,255,255,0.5)' }}> · {l.type} · {new Date(l.date).toLocaleString('es-CO')}</span>
+                  {l.error && <div style={{ color: 'var(--color-magenta)', fontSize: '0.8rem' }}>{l.error}</div>}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {activeTab === 'emails' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
             <div className="glass-panel" style={{ padding: '3rem', textAlign: 'center' }}>

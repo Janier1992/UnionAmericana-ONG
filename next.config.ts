@@ -2,6 +2,10 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  // Las hojas de vida (hasta 5 MB) viajan en una acción de servidor: el límite por defecto es 1 MB.
+  experimental: {
+    serverActions: { bodySizeLimit: '6mb' },
+  },
   images: {
     qualities: [75, 100],
   },

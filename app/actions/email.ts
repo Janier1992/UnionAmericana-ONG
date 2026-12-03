@@ -1,7 +1,7 @@
 "use server";
 
 import { Resend } from 'resend';
-import { isAdminToken } from '../lib/supabase';
+import { isAdminToken, getSupabaseConfig } from '../lib/supabase';
 
 // ─── RESEND CLIENT ─────────────────────────────────────────────────────
 const resendApiKey = process.env.RESEND_API_KEY;
@@ -27,6 +27,9 @@ export interface EmailLog {
   body: string;
   date: string;
   type: string;
+  // Resultado del envío real con Resend
+  status?: 'enviado' | 'fallido' | 'sin_configurar';
+  error?: string;
 }
 
 // Additional data for richer email templates
@@ -94,16 +97,18 @@ export async function logEmail(email: Omit<EmailLog, 'id' | 'date' | 'from'>): P
 }
 
 // ─── SEND REAL EMAIL VIA RESEND ────────────────────────────────────────
-async function sendRealEmail(to: string, subject: string, htmlBody: string): Promise<boolean> {
+interface SendResult { ok: boolean; status: 'enviado' | 'fallido' | 'sin_configurar'; error?: string }
+
+async function sendRealEmail(to: string, subject: string, htmlBody: string): Promise<SendResult> {
   if (!resend) {
-    console.warn('⚠️ RESEND_API_KEY no configurada. El correo se registró en el log local pero NO fue enviado al destinatario real.');
-    return false;
+    console.warn('⚠️ RESEND_API_KEY no configurada. El correo NO fue enviado al destinatario real.');
+    return { ok: false, status: 'sin_configurar', error: 'Falta la variable RESEND_API_KEY en el servidor.' };
   }
 
   try {
-    // Nota: Hasta verificar el dominio launionamericana.org en Resend,
-    // se usa 'onboarding@resend.dev' como remitente de pruebas.
-    // Una vez verificado el dominio, cambiar a BRAND.senderEmail.
+    // Con el dominio verificado en Resend se envía desde gerencia@launionamericana.org
+    // (RESEND_VERIFIED_DOMAIN=true). Sin verificar, Resend solo permite enviar a la
+    // cuenta dueña de la clave: los correos a voluntarios y donantes serían rechazados.
     const fromAddress = process.env.RESEND_VERIFIED_DOMAIN === 'true'
       ? `La Unión Americana <${BRAND.senderEmail}>`
       : 'La Unión Americana <onboarding@resend.dev>';
@@ -117,14 +122,14 @@ async function sendRealEmail(to: string, subject: string, htmlBody: string): Pro
 
     if (error) {
       console.error(`❌ Error de Resend al enviar a ${to}:`, error);
-      return false;
+      return { ok: false, status: 'fallido', error: `${error.name || 'Error'}: ${error.message || 'sin detalle'}` };
     }
 
     console.log(`✅ [Resend] Correo ENVIADO exitosamente a: ${to} | ID: ${data?.id}`);
-    return true;
+    return { ok: true, status: 'enviado' };
   } catch (error: any) {
     console.error(`❌ Error de conexión con Resend:`, error.message);
-    return false;
+    return { ok: false, status: 'fallido', error: `Conexión: ${error.message}` };
   }
 }
 
@@ -645,15 +650,16 @@ export async function sendAutomatedEmail(
     ? getDonorWelcomeHTML(contactData)
     : getContactWelcomeHTML(contactData);
   
-  // Log local (auditoría) + Envío real via Resend
+  // Envío real via Resend + registro del resultado (enviado / fallido y motivo)
+  const welcomeResult = await sendRealEmail(to, welcomeSubject, welcomeBody);
   const logSuccess = await logEmail({
     to,
     subject: welcomeSubject,
     body: welcomeBody,
-    type: `${type}_welcome`
+    type: `${type}_welcome`,
+    status: welcomeResult.status,
+    error: welcomeResult.error,
   });
-
-  const sendSuccess = await sendRealEmail(to, welcomeSubject, welcomeBody);
 
   // ── 2. Correo de alerta al administrador ─────────────────────────
   let adminSubject = '';
@@ -668,19 +674,19 @@ export async function sendAutomatedEmail(
   }
 
   if (adminSubject && adminBody) {
-    // Log local (auditoría)
+    // Envío real al correo de gerencia + registro del resultado
+    const adminResult = await sendRealEmail(BRAND.senderEmail, adminSubject, adminBody);
     await logEmail({
       to: BRAND.senderEmail,
       subject: adminSubject,
       body: adminBody,
-      type: `${type}_admin_alert`
+      type: `${type}_admin_alert`,
+      status: adminResult.status,
+      error: adminResult.error,
     });
-
-    // Envío real al correo de gerencia
-    await sendRealEmail(BRAND.senderEmail, adminSubject, adminBody);
   }
 
-  return logSuccess || sendSuccess;
+  return logSuccess && welcomeResult.ok;
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -745,6 +751,37 @@ function getVolunteerApprovedHTML(name: string): string {
   return wrapEmail(content);
 }
 
+function getVolunteerReviewHTML(name: string): string {
+  const content = `
+    ${emailHeader()}
+    <tr>
+      <td style="padding: 35px 30px;">
+        <p style="font-family: 'Segoe UI', sans-serif; font-size: 15px; color: ${BRAND.textDark}; line-height: 1.7; margin: 0 0 15px 0;">
+          Estimado/a <strong style="color: ${BRAND.darkBlue};">${escapeHtml(name)}</strong>,
+        </p>
+
+        <p style="font-family: 'Segoe UI', sans-serif; font-size: 15px; color: ${BRAND.textDark}; line-height: 1.7; margin: 0 0 15px 0;">
+          Te informamos que tu postulación para colaborar con <strong style="color: ${BRAND.darkBlue};">La Unión Americana</strong> se encuentra <strong>en revisión</strong>. Nuestro equipo de selección está analizando tu perfil y tu hoja de vida.
+        </p>
+
+        <p style="font-family: 'Segoe UI', sans-serif; font-size: 15px; color: ${BRAND.textDark}; line-height: 1.7; margin: 0 0 25px 0;">
+          En los próximos días nos pondremos en contacto contigo para los siguientes pasos. No necesitas hacer nada más por ahora.
+        </p>
+
+        ${quoteBlock('La unidad continental se construye con personas como tú. Gracias por tu paciencia.')}
+
+        <p style="font-family: 'Segoe UI', sans-serif; font-size: 14px; color: ${BRAND.textMuted}; line-height: 1.6; margin: 0;">
+          Atentamente,<br/>
+          <strong style="color: ${BRAND.darkBlue};">Equipo de Selección de Voluntariado</strong><br/>
+          La Unión Americana ONG
+        </p>
+      </td>
+    </tr>
+    ${emailFooter()}`;
+
+  return wrapEmail(content);
+}
+
 function getVolunteerRejectedHTML(name: string): string {
   const content = `
     ${emailHeader()}
@@ -783,24 +820,54 @@ function getVolunteerRejectedHTML(name: string): string {
 export async function sendVolunteerStatusEmail(
   to: string,
   name: string,
-  status: 'Aprobado' | 'Rechazado'
+  status: 'Aprobado' | 'Rechazado' | 'Contactado'
 ): Promise<boolean> {
   const subject = status === 'Aprobado'
     ? '🎉 ¡Tu postulación ha sido Aprobada en La Unión Americana!'
+    : status === 'Contactado'
+    ? 'La Unión Americana — Tu postulación está en revisión'
     : 'La Unión Americana — Actualización sobre tu postulación';
 
   const body = status === 'Aprobado'
     ? getVolunteerApprovedHTML(name)
+    : status === 'Contactado'
+    ? getVolunteerReviewHTML(name)
     : getVolunteerRejectedHTML(name);
 
-  // Guardar log
+  // Enviar real y registrar el resultado
+  const result = await sendRealEmail(to, subject, body);
   await logEmail({
     to,
     subject,
     body,
-    type: `voluntario_${status.toLowerCase()}`
+    type: `voluntario_${status.toLowerCase()}`,
+    status: result.status,
+    error: result.error,
   });
+  return result.ok;
+}
 
-  // Enviar real
-  return await sendRealEmail(to, subject, body);
+// Correo de prueba al propio administrador (diagnóstico de Resend). Solo con sesión admin.
+export async function sendTestEmailToAdmin(token: string): Promise<{ success: boolean; to?: string; error?: string; from: string }> {
+  const from = process.env.RESEND_VERIFIED_DOMAIN === 'true' ? BRAND.senderEmail : 'onboarding@resend.dev';
+  if (!(await isAdminToken(token))) return { success: false, from, error: 'Sesión de administrador requerida.' };
+  const cfg = getSupabaseConfig();
+  try {
+    const res = await fetch(`${cfg!.url}/auth/v1/user`, {
+      headers: { apikey: cfg!.anonKey, Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+    });
+    const user = await res.json();
+    const to: string | undefined = user?.email;
+    if (!to) return { success: false, from, error: 'No se pudo obtener tu correo.' };
+    const r = await sendRealEmail(
+      to,
+      'Prueba de correo — La Unión Americana',
+      wrapEmail(`${emailHeader()}<tr><td style="padding:30px;font-family:'Segoe UI',sans-serif;font-size:15px;color:${BRAND.textDark};">Este es un correo de prueba enviado desde el panel de administración. Si lo recibes, Resend está configurado correctamente.</td></tr>${emailFooter()}`)
+    );
+    await logEmail({ to, subject: 'Prueba de correo — La Unión Americana', body: '(prueba)', type: 'prueba', status: r.status, error: r.error });
+    return { success: r.ok, to, from, error: r.error };
+  } catch (e) {
+    return { success: false, from, error: e instanceof Error ? e.message : 'Error inesperado' };
+  }
 }
