@@ -1,6 +1,7 @@
 "use server";
 
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import { rateLimit, clientIp } from "../lib/rate-limit";
 
 const API_KEY = process.env.GEMINI_API_KEY?.trim();
 const genAI = API_KEY ? new GoogleGenerativeAI(API_KEY) : null;
@@ -35,8 +36,25 @@ TU TONO Y REGLAS:
 - Nunca inventes datos que no estén en Document.MD. Si no sabes algo, pide que contacten al equipo humano.
 `;
 
-export async function getChatResponse(message: string, history: { role: string; parts: { text: string }[] }[]) {
+// Modelo descubierto una vez por hora (evita listar modelos en cada mensaje)
+let cachedModel: { name: string; until: number } | null = null;
+
+const MAX_MESSAGE = 1000;
+const MAX_HISTORY = 8;
+
+export async function getChatResponse(message: string, historyIn: { role: string; parts: { text: string }[] }[]) {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
+
+  // Límites de uso: protegen la cuota de la clave de Gemini contra abuso
+  const ip = await clientIp();
+  if (!rateLimit(`chat:${ip}`, 15, 10 * 60_000).ok || !rateLimit('chat:global', 300, 60 * 60_000).ok) {
+    return { error: "Has hecho muchas consultas seguidas. Inténtalo de nuevo en unos minutos.", success: false };
+  }
+  message = String(message || "").slice(0, MAX_MESSAGE);
+  const history = (Array.isArray(historyIn) ? historyIn : []).slice(-MAX_HISTORY).map((h) => ({
+    role: h?.role === "model" ? "model" : "user",
+    parts: [{ text: String(h?.parts?.[0]?.text || "").slice(0, MAX_MESSAGE) }],
+  }));
   
   if (!apiKey) {
     return { error: "Configuración de IA incompleta (Falta GEMINI_API_KEY).", success: false };
@@ -44,8 +62,11 @@ export async function getChatResponse(message: string, history: { role: string; 
 
   try {
     // 1. Diagnóstico: Preguntar a Google qué modelos están disponibles para ESTA clave
-    const listUrl = `https://generativelanguage.googleapis.com/v1/models?key=${apiKey}`;
-    const listResponse = await fetch(listUrl);
+    const keyHeader = { "x-goog-api-key": apiKey };
+    let modelName = cachedModel && cachedModel.until > Date.now() ? cachedModel.name : "";
+    if (!modelName) {
+    const listUrl = `https://generativelanguage.googleapis.com/v1/models`;
+    const listResponse = await fetch(listUrl, { headers: keyHeader });
     const listData = await listResponse.json();
 
     if (!listResponse.ok) {
@@ -63,8 +84,10 @@ export async function getChatResponse(message: string, history: { role: string; 
       throw new Error(`Tu clave de API no tiene modelos de generación disponibles. Modelos encontrados: ${availableModels.length}`);
     }
 
-    const modelName = selectedModel.name; // Ej: "models/gemini-1.5-flash"
-    const chatUrl = `https://generativelanguage.googleapis.com/v1/${modelName}:generateContent?key=${apiKey}`;
+    modelName = selectedModel.name; // Ej: "models/gemini-1.5-flash"
+    cachedModel = { name: modelName, until: Date.now() + 60 * 60_000 };
+    }
+    const chatUrl = `https://generativelanguage.googleapis.com/v1/${modelName}:generateContent`;
 
     // 3. Proceder con el chat usando el modelo descubierto
     const contents = [
@@ -85,7 +108,7 @@ export async function getChatResponse(message: string, history: { role: string; 
 
     const response = await fetch(chatUrl, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       body: JSON.stringify({
         contents,
         generationConfig: {

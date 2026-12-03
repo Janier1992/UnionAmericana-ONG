@@ -1,6 +1,7 @@
 'use server';
 
 import { sendAutomatedEmail, sendVolunteerStatusEmail } from './email';
+import { rateLimit, clientIp } from '../lib/rate-limit';
 import { getSupabaseConfig, sbHeaders, restUrl, storageObjectUrl, isAdminTable, UUID_RE, type SupabaseConfig } from '../lib/supabase';
 
 export interface ActionState {
@@ -71,6 +72,32 @@ export async function submitContact(prevState: ActionState | any, formData: Form
     if (!nombre || !email || !tipo) {
       return { error: 'Faltan campos obligatorios.', success: false };
     }
+
+    // ── Antispam ───────────────────────────────────────────────────────────
+    const okMsg = { success: true, message: '¡Gracias por unirte a La Unión Americana! Hemos recibido tus datos.' } as ActionState;
+    const honeypot = ((formData.get('sitio_web') as string) || '').trim();
+    const ts = Number(formData.get('ts'));
+    const elapsed = ts ? Date.now() - ts : Infinity;
+    // Señuelo rellenado o envío casi instantáneo: es un bot. Se responde "ok" sin guardar nada.
+    if (honeypot || elapsed < 2500) return okMsg;
+
+    // Límites de tamaño y formato
+    if (
+      nombre.length > 120 || (tipo || '').length > 100 || (pais || '').length > 100 ||
+      (mensaje || '').length > 2000 || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+    ) {
+      return { error: 'Revisa los datos: algún campo es demasiado largo o el correo no es válido.', success: false };
+    }
+    // Varios enlaces en el nombre/mensaje es el patrón típico del spam: se descarta en silencio.
+    const links = ((nombre + ' ' + (mensaje || '')).match(/https?:\/\/|www\./gi) || []).length;
+    if (links >= 2 || /https?:\/\/|www\./i.test(nombre)) return okMsg;
+
+    const ip = await clientIp();
+    if (!rateLimit(`form:${ip}`, 5, 10 * 60_000).ok || !rateLimit('form:global', 100, 60 * 60_000).ok) {
+      return { error: 'Hemos recibido muchos envíos. Inténtalo de nuevo en unos minutos.', success: false };
+    }
+    // No enviar más de un correo de confirmación por hora a la misma dirección (evita usar el sitio para molestar a terceros)
+    const puedeEnviarCorreo = rateLimit(`mail:${email.toLowerCase()}`, 1, 60 * 60_000).ok;
 
     const cfg = getSupabaseConfig();
 
@@ -179,7 +206,7 @@ export async function submitContact(prevState: ActionState | any, formData: Form
       console.log(`✅ ¡ÉXITO! Datos guardados en la tabla: ${table}`);
       
       // Enviar correo de confirmación automatizado con datos completos
-      await sendAutomatedEmail(email, nombre, origen === 'voluntarios' ? 'voluntario' : origen === 'donaciones' ? 'donante' : 'contacto', { pais: pais || undefined, tipo: tipo || undefined, mensaje: mensaje || undefined, monto: monto || undefined }).catch(console.error);
+      if (puedeEnviarCorreo) await sendAutomatedEmail(email, nombre, origen === 'voluntarios' ? 'voluntario' : origen === 'donaciones' ? 'donante' : 'contacto', { pais: pais || undefined, tipo: tipo || undefined, mensaje: mensaje || undefined, monto: monto || undefined }).catch(console.error);
       
       return { success: true, message: '¡Gracias por unerte a La Unión Americana! Hemos guardado tus datos exitosamente y te hemos enviado un correo de confirmación.' };
 
@@ -227,6 +254,11 @@ export async function getRecords(table: string, token?: string): Promise<any[]> 
 // Autentica al administrador con Supabase Auth (correo + contraseña).
 // Solo entran cuentas con app_metadata.role = 'admin'.
 export async function loginAdmin(email: string, password: string): Promise<{ success: boolean; token?: string; error?: string }> {
+  // Freno a la fuerza bruta: por IP y por cuenta
+  const ip = await clientIp();
+  if (!rateLimit(`login:${ip}`, 10, 15 * 60_000).ok || !rateLimit(`login-user:${(email || '').trim().toLowerCase()}`, 8, 15 * 60_000).ok) {
+    return { success: false, error: 'Demasiados intentos. Espera unos minutos antes de volver a intentarlo.' };
+  }
   try {
     const cfg = getSupabaseConfig();
     if (!cfg) {

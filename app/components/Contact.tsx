@@ -2,6 +2,7 @@
 
 import { useActionState, useState } from 'react';
 import { submitContact, type ActionState } from '../actions/contact';
+import AntiSpamFields from './AntiSpamFields';
 
 const initialState: ActionState = { success: false };
 
@@ -124,6 +125,7 @@ export default function Contact() {
           ) : (
           <form action={formAction} className="glass-panel" style={{ padding: '2.5rem', margin: 0 }}>
             <input type="hidden" name="origen" value="contactos" />
+            <AntiSpamFields />
             {state?.success && (
               <div style={{ padding: '1rem', background: 'rgba(0,255,0,0.1)', color: '#0099EF', borderRadius: '8px', marginBottom: '1.5rem', border: '1px solid #0099EF' }}>
                 {state.message}

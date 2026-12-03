@@ -5,6 +5,7 @@ import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import { submitContact, type ActionState } from '../actions/contact';
 import PayPalDonateButton from '../components/PayPalDonateButton';
+import AntiSpamFields from '../components/AntiSpamFields';
 
 const initialState: ActionState = { success: false };
 
@@ -78,6 +79,7 @@ export default function DonacionesPage() {
 
               <form action={formAction} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                 <input type="hidden" name="origen" value="donaciones" />
+            <AntiSpamFields />
                 {state?.success && (
                   <div style={{ padding: '1rem', background: 'rgba(0,255,0,0.1)', color: '#0099EF', borderRadius: '8px', border: '1px solid #0099EF' }}>
                     {state.message}
