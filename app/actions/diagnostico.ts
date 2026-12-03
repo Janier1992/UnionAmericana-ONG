@@ -85,6 +85,18 @@ export async function getSystemStatus(token: string): Promise<DiagItem[]> {
         method: 'POST', headers: { ...sbHeaders(cfg.serviceKey), 'Content-Type': 'text/plain', 'x-upsert': 'true' }, body: 'prueba',
       });
       await req(`${cfg.url}/storage/v1/object/${b}/__diagnostico__.txt`, { method: 'DELETE', headers: sbHeaders(cfg.serviceKey) });
+      // Para la hoja de vida: misma subida que hace el formulario (PDF real de ~1,2 MB, clave UUID.pdf)
+      if (b === 'hojas-de-vida' && up.ok) {
+        const key = `${crypto.randomUUID()}.pdf`;
+        const sim = await req(`${cfg.url}/storage/v1/object/${b}/${key}`, {
+          method: 'POST',
+          headers: { ...sbHeaders(cfg.serviceKey), 'Content-Type': 'application/pdf', 'x-upsert': 'false' },
+          body: new Uint8Array(1_200_000),
+        });
+        await req(`${cfg.url}/storage/v1/object/${b}/${key}`, { method: 'DELETE', headers: sbHeaders(cfg.serviceKey) });
+        add('Subida de hoja de vida (PDF de 1,2 MB)', sim.ok ? 'ok' : 'error',
+          sim.ok ? 'Se aceptó un PDF de 1,2 MB.' : `Supabase respondió ${sim.status}: ${sim.body.slice(0, 220)} — revisa en Storage → ${b} → Edit bucket el límite de tamaño y los tipos permitidos.`);
+      }
       const publico = /"public"\s*:\s*true/.test(r.body);
       add(`Bucket ${b}`, up.ok ? (publico ? 'aviso' : 'ok') : 'error',
         up.ok ? (publico ? 'Funciona, pero es PÚBLICO: debería ser privado.' : 'Existe, es privado y permite subir archivos.') : `No se pudo subir (${up.status}): ${up.body.slice(0, 120)}`);

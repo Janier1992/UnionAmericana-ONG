@@ -14,6 +14,11 @@ const BUCKET_HOJAS_VIDA = 'hojas-de-vida';
 const ALLOWED_CV_MIME = ['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'];
 const ALLOWED_CV_EXT = ['pdf', 'doc', 'docx'];
 const MAX_CV_SIZE = 5 * 1024 * 1024; // 5MB
+const CV_MIME: Record<string, string> = {
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+};
 
 // Sube la hoja de vida al bucket privado usando la clave de servicio (solo servidor).
 // El bucket nunca se expone al cliente: solo el admin autenticado puede
@@ -40,7 +45,9 @@ async function subirHojaVida(file: File, cfg: SupabaseConfig): Promise<{ key: st
       method: 'POST',
       headers: {
         ...sbHeaders(cfg.serviceKey),
-        'Content-Type': file.type || 'application/octet-stream',
+        // Tipo MIME según la extensión (algunos móviles envían vacío u "octet-stream" y los
+        // buckets con tipos permitidos lo rechazan)
+        'Content-Type': CV_MIME[safeExt] || 'application/octet-stream',
         'x-upsert': 'false',
       },
       body: await file.arrayBuffer(),
@@ -48,8 +55,18 @@ async function subirHojaVida(file: File, cfg: SupabaseConfig): Promise<{ key: st
 
     if (!res.ok) {
       const txt = await res.text();
-      console.error('Error subiendo hoja de vida:', txt);
-      return { error: 'No se pudo subir la hoja de vida. Intenta nuevamente.' };
+      console.error(`Error subiendo hoja de vida (${res.status}):`, txt);
+      let motivo = 'Intenta nuevamente.';
+      if (res.status === 413 || /maximum allowed size|payload too large|too large/i.test(txt)) {
+        motivo = 'El archivo supera el tamaño que permite el almacenamiento. Prueba con uno más liviano.';
+      } else if (/mime/i.test(txt)) {
+        motivo = 'El almacenamiento no admite este tipo de archivo. Prueba con un PDF.';
+      } else if (res.status === 404 || /bucket not found/i.test(txt)) {
+        motivo = 'El almacenamiento de hojas de vida no está configurado. Avisa al equipo.';
+      } else if (res.status === 401 || res.status === 403) {
+        motivo = 'El servidor no tiene permiso para guardar archivos. Avisa al equipo.';
+      }
+      return { error: `No se pudo subir la hoja de vida (código ${res.status}). ${motivo}` };
     }
 
     return { key, nombre: file.name };
@@ -124,16 +141,20 @@ export async function submitContact(prevState: ActionState | any, formData: Form
     // el registro para poder guardar la clave del archivo en el mismo insert.
     let hojaVidaKey: string | null = null;
     let hojaVidaNombre: string | null = null;
+    let cvNota: string | undefined;
 
     if (table === 'voluntarios') {
       const hojaVidaFile = formData.get('hoja_vida') as File | null;
       if (hojaVidaFile && hojaVidaFile.size > 0) {
         const resultado = await subirHojaVida(hojaVidaFile, cfg);
         if ('error' in resultado) {
-          return { error: resultado.error, success: false };
+          // La solicitud NO se pierde por un problema con el archivo: se guarda sin hoja de vida
+          // y se avisa en los correos para que el solicitante la envíe por correo.
+          cvNota = `No se pudo adjuntar (${resultado.error}) Envíala respondiendo a este correo o a gerencia@launionamericana.org.`;
+        } else {
+          hojaVidaKey = resultado.key;
+          hojaVidaNombre = resultado.nombre;
         }
-        hojaVidaKey = resultado.key;
-        hojaVidaNombre = resultado.nombre;
       }
     }
 
@@ -209,8 +230,11 @@ export async function submitContact(prevState: ActionState | any, formData: Form
       console.log(`✅ ¡ÉXITO! Datos guardados en la tabla: ${table}`);
       
       // Enviar correo de confirmación automatizado con datos completos
-      if (puedeEnviarCorreo) await sendAutomatedEmail(email, nombre, origen === 'voluntarios' ? 'voluntario' : origen === 'donaciones' ? 'donante' : 'contacto', { pais: pais || undefined, tipo: tipo || undefined, mensaje: mensaje || undefined, monto: monto || undefined }).catch(console.error);
+      if (puedeEnviarCorreo) await sendAutomatedEmail(email, nombre, origen === 'voluntarios' ? 'voluntario' : origen === 'donaciones' ? 'donante' : 'contacto', { pais: pais || undefined, tipo: tipo || undefined, mensaje: mensaje || undefined, monto: monto || undefined, cvNota }).catch(console.error);
       
+      if (cvNota) {
+        return { success: true, message: '¡Gracias por unirte a La Unión Americana! Hemos guardado tus datos y te enviamos un correo de confirmación, pero no pudimos adjuntar tu hoja de vida. Respóndenos ese correo adjuntándola y la agregaremos a tu solicitud.' };
+      }
       return { success: true, message: '¡Gracias por unerte a La Unión Americana! Hemos guardado tus datos exitosamente y te hemos enviado un correo de confirmación.' };
 
     } catch (error: any) {
