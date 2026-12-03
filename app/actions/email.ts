@@ -1,6 +1,8 @@
 "use server";
 
 import { Resend } from 'resend';
+import { readFile } from 'fs/promises';
+import path from 'path';
 import { isAdminToken, getSupabaseConfig } from '../lib/supabase';
 
 // ─── RESEND CLIENT ─────────────────────────────────────────────────────
@@ -101,6 +103,21 @@ export async function logEmail(email: Omit<EmailLog, 'id' | 'date' | 'from'>): P
 }
 
 // ─── SEND REAL EMAIL VIA RESEND ────────────────────────────────────────
+// El logo va INCRUSTADO en el correo (adjunto en línea con Content-ID). Así se ve siempre: los clientes
+// de correo bloquean por defecto las imágenes alojadas en servidores externos hasta que el usuario pulsa "Permitir".
+let logoCache: Buffer | null | undefined;
+async function loadLogo(): Promise<Buffer | null> {
+  if (logoCache !== undefined) return logoCache;
+  try {
+    logoCache = await readFile(path.join(process.cwd(), 'public', 'logo_email.png'));
+  } catch (e) {
+    console.warn('⚠️ No se pudo leer public/logo_email.png; el correo usará el logo remoto.', e instanceof Error ? e.message : e);
+    logoCache = null;
+  }
+  return logoCache;
+}
+const LOGO_CID = 'logo_ua';
+
 interface SendResult { ok: boolean; status: 'enviado' | 'fallido' | 'sin_configurar'; error?: string }
 
 async function sendRealEmail(to: string, subject: string, htmlBody: string): Promise<SendResult> {
@@ -117,11 +134,16 @@ async function sendRealEmail(to: string, subject: string, htmlBody: string): Pro
       ? `La Unión Americana <${BRAND.senderEmail}>`
       : 'La Unión Americana <onboarding@resend.dev>';
 
+    const logo = await loadLogo();
     const { data, error } = await resend.emails.send({
       from: fromAddress,
       to: [to],
       subject: subject,
-      html: htmlBody,
+      // Con el logo incrustado se usa cid:; si no se pudo leer el archivo, queda la URL remota.
+      html: logo ? htmlBody.split(LOGO_URL).join(`cid:${LOGO_CID}`) : htmlBody,
+      attachments: logo
+        ? [{ filename: 'logo-la-union-americana.png', content: logo, contentId: LOGO_CID }]
+        : undefined,
     });
 
     if (error) {
