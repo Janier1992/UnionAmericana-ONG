@@ -1,6 +1,7 @@
 'use server';
 
 import { getSupabaseConfig } from '../lib/supabase';
+import { rateLimit, clientIp } from '../lib/rate-limit';
 
 /**
  * Recuperación de contraseña del portal admin con Supabase Auth.
@@ -61,6 +62,10 @@ export async function requestPasswordReset(email: string): Promise<Result> {
   if (!getSupabaseConfig()) {
     return { success: false, error: 'La recuperación de contraseña no está disponible en este entorno.' };
   }
+  const ip = await clientIp();
+  if (!rateLimit(`reset:${ip}`, 5, 15 * 60_000).ok || !rateLimit(`reset-mail:${clean}`, 3, 60 * 60_000).ok) {
+    return { success: false, error: 'Demasiados intentos. Espera unos minutos e inténtalo de nuevo.' };
+  }
   try {
     const r = await call(`/auth/v1/recover?redirect_to=${encodeURIComponent(redirectUrl())}`, {
       method: 'POST',
@@ -106,6 +111,9 @@ export async function resetPasswordWithCode(email: string, code: string, newPass
   if (!isEmail(clean)) return { success: false, error: 'Correo electrónico inválido.' };
   if (!/^\d{6,10}$/.test(otp)) return { success: false, error: 'El código debe tener entre 6 y 10 dígitos.' };
   if (pwdError) return { success: false, error: pwdError };
+  if (!rateLimit(`otp:${await clientIp()}`, 10, 15 * 60_000).ok || !rateLimit(`otp-mail:${clean}`, 6, 15 * 60_000).ok) {
+    return { success: false, error: 'Demasiados intentos. Espera unos minutos e inténtalo de nuevo.' };
+  }
   try {
     const v = await call('/auth/v1/verify', { method: 'POST', body: { type: 'recovery', email: clean, token: otp } });
     const accessToken = v.data?.access_token;
