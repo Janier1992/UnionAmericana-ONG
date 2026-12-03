@@ -225,7 +225,7 @@ export default function AdminPortal() {
       const dbVoluntarios = await getRecords('voluntarios', activeToken);
       const dbDonaciones = await getRecords('donaciones', activeToken);
       const dbContactos = await getRecords('contactos', activeToken);
-      const logs = await getEmailLogs();
+      const logs = await getEmailLogs(activeToken);
       const dbDocumentos = await listarDocumentosLegalesAdmin(activeToken);
 
       // Only display real database records

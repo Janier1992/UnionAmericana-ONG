@@ -1,6 +1,7 @@
 "use server";
 
 import { Resend } from 'resend';
+import { isAdminToken } from '../lib/supabase';
 
 // ─── RESEND CLIENT ─────────────────────────────────────────────────────
 const resendApiKey = process.env.RESEND_API_KEY;
@@ -63,7 +64,9 @@ const BRAND = {
 };
 
 // ─── HELPER: READ/WRITE LOG (IN-MEMORY) ───────────────────────────────
-export async function getEmailLogs(): Promise<EmailLog[]> {
+// Solo para el panel admin: exige un token de administrador válido (verificado en el servidor).
+export async function getEmailLogs(token?: string): Promise<EmailLog[]> {
+  if (!(await isAdminToken(token))) return [];
   return inMemoryLogs;
 }
 
