@@ -178,6 +178,13 @@ export default function Contact() {
                 type="file"
                 id="hoja_vida"
                 name="hoja_vida"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f && f.size > 5 * 1024 * 1024) {
+                    alert('La hoja de vida no debe superar 5 MB. Comprime el archivo o elige otro.');
+                    e.target.value = '';
+                  }
+                }}
                 accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                 style={{ padding: '0.6rem', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(0,0,0,0.2)', color: '#fff', width: '100%' }}
               />

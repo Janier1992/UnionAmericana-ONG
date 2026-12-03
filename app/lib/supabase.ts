@@ -21,7 +21,9 @@ export function getSupabaseConfig(): SupabaseConfig | null {
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
   if (!url || !anonKey) return null;
-  return { url: url.replace(/\/+$/, ''), anonKey, serviceKey: serviceKey || undefined };
+  // Tolera URLs pegadas con comillas, espacios, barra final o con /rest/v1 al final
+  const clean = url.trim().replace(/^["']|["']$/g, '').replace(/\/(rest|auth|storage)\/v1.*$/i, '').replace(/\/+$/, '');
+  return { url: clean, anonKey: anonKey.trim(), serviceKey: serviceKey?.trim() || undefined };
 }
 
 const JWT_RE = /^eyJ[\w-]+\.[\w-]+\.[\w-]+$/;

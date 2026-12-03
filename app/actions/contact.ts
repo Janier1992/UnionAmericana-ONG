@@ -76,10 +76,12 @@ export async function submitContact(prevState: ActionState | any, formData: Form
     // ── Antispam ───────────────────────────────────────────────────────────
     const okMsg = { success: true, message: '¡Gracias por unirte a La Unión Americana! Hemos recibido tus datos.' } as ActionState;
     const honeypot = ((formData.get('sitio_web') as string) || '').trim();
-    const ts = Number(formData.get('ts'));
-    const elapsed = ts ? Date.now() - ts : Infinity;
+    // Tiempo (ms) que el navegador midió entre mostrar el formulario y enviarlo. Se mide en el
+    // cliente con su propio cronómetro, así no depende de que el reloj del usuario coincida con el del servidor.
+    const rawElapsed = formData.get('elapsed_ms');
+    const elapsed = rawElapsed === null || rawElapsed === '' ? Infinity : Number(rawElapsed);
     // Señuelo rellenado o envío casi instantáneo: es un bot. Se responde "ok" sin guardar nada.
-    if (honeypot || elapsed < 2500) return okMsg;
+    if (honeypot || (Number.isFinite(elapsed) && elapsed < 1500)) return okMsg;
 
     // Límites de tamaño y formato
     if (
@@ -97,7 +99,8 @@ export async function submitContact(prevState: ActionState | any, formData: Form
       return { error: 'Hemos recibido muchos envíos. Inténtalo de nuevo en unos minutos.', success: false };
     }
     // No enviar más de un correo de confirmación por hora a la misma dirección (evita usar el sitio para molestar a terceros)
-    const puedeEnviarCorreo = rateLimit(`mail:${email.toLowerCase()}`, 1, 60 * 60_000).ok;
+    const puedeEnviarCorreo = rateLimit(`mail:${email.toLowerCase()}`, 3, 60 * 60_000).ok;
+    if (!puedeEnviarCorreo) console.warn(`✉️ Correo de confirmación omitido para ${email}: límite por hora alcanzado (el registro sí se guarda).`);
 
     const cfg = getSupabaseConfig();
 
@@ -303,7 +306,7 @@ export async function updateRecord(table: string, id: string, values: any, token
 
     // Si es la tabla de voluntarios y estamos cambiando el estado, obtenemos los datos antes de actualizar
     let volunteerData: { nombre: string; email: string } | null = null;
-    if (table === 'voluntarios' && (values.estado === 'Aprobado' || values.estado === 'Rechazado')) {
+    if (table === 'voluntarios' && (values.estado === 'Aprobado' || values.estado === 'Rechazado' || values.estado === 'Contactado')) {
       try {
         const fetchResponse = await fetch(`${endpoint}&select=nombre,email`, { method: 'GET', headers, cache: 'no-store' });
         if (fetchResponse.ok) {
@@ -329,7 +332,7 @@ export async function updateRecord(table: string, id: string, values: any, token
     }
 
     // Si la actualización fue exitosa y tenemos los datos del voluntario, disparamos el correo
-    if (volunteerData && (values.estado === 'Aprobado' || values.estado === 'Rechazado')) {
+    if (volunteerData && (values.estado === 'Aprobado' || values.estado === 'Rechazado' || values.estado === 'Contactado')) {
       console.log(`✉️ Enviando correo de estado (${values.estado}) a: ${volunteerData.email}`);
       await sendVolunteerStatusEmail(volunteerData.email, volunteerData.nombre, values.estado).catch(console.error);
     }
